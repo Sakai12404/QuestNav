@@ -1,60 +1,56 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace QuestNav.Native.AprilTag
 {
     public unsafe class AprilTagDetectionResults : IDisposable, IEnumerable<AprilTagDetection>
     {
         internal ZArrayNative* Handle { get; private set; }
+        private AprilTagDetectionNative* napaDetectionsPtr;
+        private readonly bool isNapaOwned;
+        private readonly bool ownsMemory;
 
-        /// <summary>
-        /// Whether the array and the containing detections have been disposed yet
-        /// </summary>
         private bool disposed;
-
         internal bool IsDisposed => disposed;
 
-        /// <summary>
-        /// The number of detections in the array
-        /// </summary>
         public int NumberOfDetections { get; private set; }
 
-        /// <summary>
-        /// Creates a new AprilTagDetectionResults object
-        /// </summary>
-        /// <param name="handle">The handle of the ZArrayNative holding the pointers to the results</param>
         public AprilTagDetectionResults(ZArrayNative* handle)
         {
             Handle = handle;
+            isNapaOwned = false;
             NumberOfDetections = AprilTagNatives.zarray_size(handle);
         }
 
-        /// <summary>
-        /// Gets the detection at a specified index
-        /// </summary>
-        /// <param name="idx">The index to get</param>
-        /// <returns>AprilTagDetection if valid index</returns>
+        internal AprilTagDetectionResults(AprilTagDetectionNative* napaBuffer, int count, bool ownsMemory = true)
+        {
+            napaDetectionsPtr = napaBuffer;
+            isNapaOwned = true;
+            this.ownsMemory = ownsMemory;
+            NumberOfDetections = count;
+        }
+
         public AprilTagDetection GetDetection(int idx)
         {
             ThrowIfDisposed();
-            if (idx >= NumberOfDetections)
+            if (idx < 0 || idx >= NumberOfDetections)
             {
                 throw new IndexOutOfRangeException(
                     $"Attempted to access AprilTagDetection out of bounds {idx} for length {NumberOfDetections}"
                 );
             }
 
-            // Pull from index
-            AprilTagNatives.zarray_get(Handle, idx, out var ptr);
+            if (isNapaOwned)
+            {
+                return new AprilTagDetection(&napaDetectionsPtr[idx], this);
+            }
 
-            // Return new AprilTagDetectionNative at that memory address
+            AprilTagNatives.zarray_get(Handle, idx, out var ptr);
             return new AprilTagDetection((AprilTagDetectionNative*)ptr, this);
         }
 
-        /// <summary>
-        /// Returns an enumerator that iterates through the detections
-        /// </summary>
         public IEnumerator<AprilTagDetection> GetEnumerator()
         {
             ThrowIfDisposed();
@@ -64,22 +60,24 @@ namespace QuestNav.Native.AprilTag
             }
         }
 
-        /// <summary>
-        /// Returns an enumerator that iterates through the detections (non-generic)
-        /// </summary>
         IEnumerator IEnumerable.GetEnumerator()
         {
             return GetEnumerator();
         }
 
-        /// <summary>
-        /// Frees the array and every detection in it. Detections obtained from it become unusable.
-        /// </summary>
         public void Dispose()
         {
             if (!disposed)
             {
-                if (Handle != null)
+                if (isNapaOwned)
+                {
+                    if (ownsMemory && napaDetectionsPtr != null)
+                    {
+                        Marshal.FreeHGlobal((IntPtr)napaDetectionsPtr);
+                        napaDetectionsPtr = null;
+                    }
+                }
+                else if (Handle != null)
                 {
                     AprilTagNatives.apriltag_detections_destroy(Handle);
                     Handle = null;
@@ -88,9 +86,6 @@ namespace QuestNav.Native.AprilTag
             }
         }
 
-        /// <summary>
-        /// Throws ObjectDisposedException if the detector has been disposed
-        /// </summary>
         private void ThrowIfDisposed()
         {
             if (disposed)

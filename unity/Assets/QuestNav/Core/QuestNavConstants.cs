@@ -264,6 +264,7 @@ namespace QuestNav.Core
             {
                 "2026-rebuilt-welded.json",
                 "2025-reefscape-welded.json",
+                "Bunnybots_2026.json"
             };
 
             /// <summary>
@@ -271,7 +272,7 @@ namespace QuestNav.Core
             /// recovery from a missing custom file. Must appear in
             /// <see cref="BUNDLED_FIELD_LAYOUTS"/>.
             /// </summary>
-            public const string DEFAULT_FIELD_LAYOUT_FILE = "2026-rebuilt-welded.json";
+            public const string DEFAULT_FIELD_LAYOUT_FILE = "Bunnybots_2026.json";
 
             /// <summary>
             /// Physical edge length of the black square of a tag36h11 tag, in meters

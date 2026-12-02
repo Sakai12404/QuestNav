@@ -1,40 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 
 namespace QuestNav.Native.AprilTag
 {
-    /// <summary>
-    /// Managed wrapper for AprilTag detector functionality.
-    /// Provides detection of AprilTags in images with configurable parameters.
-    /// </summary>
     public unsafe class AprilTagDetector : IDisposable
     {
-        /// <summary>
-        /// The native detector pointer
-        /// </summary>
-        internal AprilTagDetectorNative* Handle { get; private set; }
-
-        /// <summary>
-        /// Families registered with this detector. The detector owns them and disposes them in
-        /// <see cref="Dispose"/>; <see cref="RemoveFamily"/> and <see cref="RemoveAllFamilies"/>
-        /// hand ownership back to the caller.
-        /// </summary>
+        private IntPtr napaHandle;
+        private NapaNatives.NapaParams napaParams;
+        private readonly NapaNatives.NapaDetection[] detectionBuffer = new NapaNatives.NapaDetection[64];
         private readonly List<AprilTagFamily> tagFamilies = new List<AprilTagFamily>();
 
-        /// <summary>
-        /// Tracks if the native structure has been disposed
-        /// </summary>
+        // Reusable unmanaged buffer to avoid per-frame AllocHGlobal overhead
+        private AprilTagDetectionNative* reusableNativeArray = null;
+        private int allocatedNativeCapacity = 0;
+
         private bool disposed;
 
-        /// <summary>
-        /// Creates a new AprilTag detector with default parameters
-        /// </summary>
-        /// <param name="threadCount">Number of threads to use for detection (default: 1)</param>
-        /// <param name="quadDecimate">Quad decimation factor for detection (default: 2.0)</param>
-        /// <param name="quadSigma">Gaussian blur sigma for segmented image (default: 0.0)</param>
-        /// <param name="refineEdges">Whether to refine edges by snapping to strong gradients (default: true)</param>
-        /// <param name="decodeSharpening">Decode sharpening amount (default: 0.25)</param>
-        /// <param name="debug">Whether to write debugging images (default: false)</param>
         public AprilTagDetector(
             int threadCount = 1,
             float quadDecimate = 2.0f,
@@ -44,257 +26,154 @@ namespace QuestNav.Native.AprilTag
             bool debug = false
         )
         {
-            Handle = AprilTagNatives.apriltag_detector_create();
-            if (Handle == null)
-                throw new InvalidOperationException("Failed to create AprilTag detector");
+            napaHandle = NapaNatives.napa_create();
+            if (napaHandle == IntPtr.Zero)
+                throw new InvalidOperationException("Failed to create NAPA detector");
 
-            // Set defaults using properties (which update the native struct)
+            napaParams = NapaNatives.NapaParams.Default;
+
+            // Map configuration to parameters if supported by your struct
             ThreadCount = threadCount;
             QuadDecimate = quadDecimate;
             QuadSigma = quadSigma;
             RefineEdges = refineEdges;
             DecodeSharpening = decodeSharpening;
             Debug = debug;
+
+            UnityEngine.Debug.Log("NAPA Vision Engine initialized successfully (libnapa.so loaded)");
         }
 
-        /// <summary>
-        /// Gets or sets the number of threads to use for detection
-        /// </summary>
-        public int ThreadCount
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->nthreads;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->nthreads = value;
-            }
-        }
+        // Map these properties to napaParams if libnapa expects them in the struct
+        public int ThreadCount { get; set; }
+        public float QuadDecimate { get; set; }
+        public float QuadSigma { get; set; }
+        public bool RefineEdges { get; set; }
 
-        /// <summary>
-        /// Gets or sets the quad decimation factor.
-        /// Detection can be done on a lower-resolution image, improving speed
-        /// at a cost of pose accuracy and slight decrease in detection rate.
-        /// </summary>
-        public float QuadDecimate
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->quad_decimate;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->quad_decimate = value;
-            }
-        }
-
-        /// <summary>
-        /// Gets or sets the Gaussian blur sigma applied to the segmented image.
-        /// Very noisy images benefit from non-zero values (e.g. 0.8).
-        /// </summary>
-        public float QuadSigma
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->quad_sigma;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->quad_sigma = value;
-            }
-        }
-
-        /// <summary>
-        /// Gets or sets whether to refine edges by snapping to strong gradients.
-        /// Generally recommended to be on. Ignored if QuadDecimate = 1.
-        /// </summary>
-        public bool RefineEdges
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->refine_edges;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->refine_edges = value;
-            }
-        }
-
-        /// <summary>
-        /// Gets or sets the decode sharpening amount.
-        /// Can help decode small tags but may not help in odd lighting.
-        /// Default is 0.25.
-        /// </summary>
         public double DecodeSharpening
         {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->decode_sharpening;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->decode_sharpening = value;
-            }
+            get => napaParams.sharpening_x100 / 100.0;
+            set => napaParams.sharpening_x100 = Math.Clamp((int)Math.Round(value * 100.0), 0, 100);
         }
 
-        /// <summary>
-        /// Gets or sets whether to write debugging images to the working directory.
-        /// Warning: This is slow.
-        /// </summary>
-        public bool Debug
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->debug;
-            }
-            set
-            {
-                ThrowIfDisposed();
-                Handle->debug = value;
-            }
-        }
+        public bool Debug { get; set; }
+        public uint LastFrameEdges => 0;
+        public uint LastFrameSegments => 0;
+        public uint LastFrameQuads => 0;
 
-        /// <summary>
-        /// Gets statistics from the last processed frame - number of edges detected
-        /// </summary>
-        public uint LastFrameEdges
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->nedges;
-            }
-        }
-
-        /// <summary>
-        /// Gets statistics from the last processed frame - number of segments detected
-        /// </summary>
-        public uint LastFrameSegments
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->nsegments;
-            }
-        }
-
-        /// <summary>
-        /// Gets statistics from the last processed frame - number of quads detected
-        /// </summary>
-        public uint LastFrameQuads
-        {
-            get
-            {
-                ThrowIfDisposed();
-                return Handle->nquads;
-            }
-        }
-
-        /// <summary>
-        /// Adds a tag family to the detector with default error correction (2 bits)
-        /// </summary>
-        /// <param name="family">The tag family to add</param>
         public void AddFamily(AprilTagFamily family)
         {
             ThrowIfDisposed();
-            if (family == null)
-                throw new ArgumentNullException(nameof(family));
+            if (family == null) throw new ArgumentNullException(nameof(family));
 
-            AprilTagNatives.apriltag_detector_add_family_bits(Handle, family.Handle, 2);
+            napaParams.max_hamming = 2;
             tagFamilies.Add(family);
         }
 
-        /// <summary>
-        /// Adds a tag family to the detector with custom error correction bits
-        /// </summary>
-        /// <param name="family">The tag family to add</param>
-        /// <param name="bitsCorrected">Number of error correction bits (2 is recommended)</param>
         public void AddFamily(AprilTagFamily family, int bitsCorrected)
         {
             ThrowIfDisposed();
-            if (family == null)
-                throw new ArgumentNullException(nameof(family));
+            if (family == null) throw new ArgumentNullException(nameof(family));
 
-            AprilTagNatives.apriltag_detector_add_family_bits(Handle, family.Handle, bitsCorrected);
+            napaParams.max_hamming = Math.Clamp(bitsCorrected, 0, 3);
             tagFamilies.Add(family);
         }
 
-        /// <summary>
-        /// Removes a specific family from the detector.
-        /// Does not destroy the family; the caller owns it again and must dispose it.
-        /// </summary>
-        /// <param name="family">The tag family to remove</param>
         public void RemoveFamily(AprilTagFamily family)
         {
             ThrowIfDisposed();
-            if (family == null)
-                throw new ArgumentNullException(nameof(family));
-
-            AprilTagNatives.apriltag_detector_remove_family(Handle, family.Handle);
+            if (family == null) throw new ArgumentNullException(nameof(family));
             tagFamilies.Remove(family);
         }
 
-        /// <summary>
-        /// Removes all families from the detector.
-        /// Does not destroy the families; the caller owns them again and must dispose them.
-        /// </summary>
         public void RemoveAllFamilies()
         {
             ThrowIfDisposed();
-            AprilTagNatives.apriltag_detector_clear_families(Handle);
             tagFamilies.Clear();
         }
 
-        /// <summary>
-        /// Detects AprilTags in the given image
-        /// </summary>
-        /// <param name="image">The grayscale image to process</param>
-        /// <returns>List of detected AprilTags</returns>
         public AprilTagDetectionResults Detect(ImageU8 image)
         {
             ThrowIfDisposed();
-            if (image == null)
-                throw new ArgumentNullException(nameof(image));
+            if (image == null) throw new ArgumentNullException(nameof(image));
 
-            var detectionsArrayPtr = AprilTagNatives.apriltag_detector_detect(Handle, image.Handle);
+            ImageU8Native* imgPtr = image.Handle;
+            int count = NapaNatives.napa_detect(
+                napaHandle,
+                (byte*)imgPtr->buf,
+                imgPtr->width,
+                imgPtr->height,
+                imgPtr->stride,
+                ref napaParams,
+                detectionBuffer,
+                detectionBuffer.Length
+            );
 
-            return new AprilTagDetectionResults(detectionsArrayPtr);
+            if (count <= 0)
+            {
+                return new AprilTagDetectionResults((AprilTagDetectionNative*)null, 0);
+            }
+
+            int structSize = sizeof(AprilTagDetectionNative);
+
+            // Ensure reusable buffer capacity
+            if (count > allocatedNativeCapacity)
+            {
+                if (reusableNativeArray != null)
+                {
+                    Marshal.FreeHGlobal((IntPtr)reusableNativeArray);
+                }
+                allocatedNativeCapacity = count;
+                reusableNativeArray = (AprilTagDetectionNative*)Marshal.AllocHGlobal(structSize * allocatedNativeCapacity);
+            }
+
+            IntPtr familyPtr = tagFamilies.Count > 0 ? (IntPtr)tagFamilies[0].Handle : IntPtr.Zero;
+
+            for (int i = 0; i < count; i++)
+            {
+                NapaNatives.NapaDetection src = detectionBuffer[i];
+                AprilTagDetectionNative* dst = &reusableNativeArray[i];
+                *dst = default;
+
+                dst->family = familyPtr;
+                dst->id = src.id;
+                dst->hamming = src.hamming;
+                dst->decision_margin = src.decision_margin;
+
+                dst->corner0 = new Point2D { x = src.corners[0], y = src.corners[1] };
+                dst->corner1 = new Point2D { x = src.corners[2], y = src.corners[3] };
+                dst->corner2 = new Point2D { x = src.corners[4], y = src.corners[5] };
+                dst->corner3 = new Point2D { x = src.corners[6], y = src.corners[7] };
+
+                dst->center = new Point2D
+                {
+                    x = (src.corners[0] + src.corners[2] + src.corners[4] + src.corners[6]) * 0.25,
+                    y = (src.corners[1] + src.corners[3] + src.corners[5] + src.corners[7]) * 0.25
+                };
+            }
+
+            // Note: If buffer is reused, ensure consumers copy results or process them before the next Detect() call
+            return new AprilTagDetectionResults(reusableNativeArray, count, ownsMemory: false);
         }
 
-        /// <summary>
-        /// Throws ObjectDisposedException if the detector has been disposed
-        /// </summary>
         private void ThrowIfDisposed()
         {
-            if (disposed)
-                throw new ObjectDisposedException(nameof(AprilTagDetector));
+            if (disposed) throw new ObjectDisposedException(nameof(AprilTagDetector));
         }
 
-        /// <summary>
-        /// Destroys the native detector, then disposes the families still registered with it.
-        /// </summary>
         public void Dispose()
         {
             if (!disposed)
             {
-                // Destroy the detector first: apriltag_detector_destroy clears the families,
-                // which touches each family's quick-decode table, so they must still be alive.
-                if (Handle != null)
+                if (napaHandle != IntPtr.Zero)
                 {
-                    AprilTagNatives.apriltag_detector_destroy(Handle);
-                    Handle = null;
+                    NapaNatives.napa_destroy(napaHandle);
+                    napaHandle = IntPtr.Zero;
+                }
+
+                if (reusableNativeArray != null)
+                {
+                    Marshal.FreeHGlobal((IntPtr)reusableNativeArray);
+                    reusableNativeArray = null;
                 }
 
                 foreach (var tagFamily in tagFamilies)

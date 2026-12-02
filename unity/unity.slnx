@@ -1,5 +1,6 @@
 ﻿<Solution>
   <Project Path="QuestNav.csproj" />
   <Project Path="Assembly-CSharp-Editor.csproj" />
+  <Project Path="QuestNav.Tests.EditMode.csproj" />
   <Project Path="Assembly-CSharp.csproj" />
 </Solution>
